@@ -17,9 +17,8 @@ mod nt {
     }
 }
 
-/// Processos que nunca devem ser suspensos. A comparação é por substring
-/// (em minúsculas), por isso "system" também protege variantes como
-/// "SystemSettings.exe".
+/// Processos que nunca devem ser suspensos nem ter a RAM limpa.
+/// A comparação é por substring (em minúsculas), protegendo variantes e processos filhos.
 const PROTECTED_KEYWORDS: &[&str] = &[
     // Núcleo do Windows / sessão de serviços
     "system", "registry", "smss", "csrss", "wininit", "winlogon", "services",
@@ -31,12 +30,27 @@ const PROTECTED_KEYWORDS: &[&str] = &[
     "mssense", "conhost",
     // A própria app e a webview
     "otm", "webview", "node",
-    // Launchers / anti-cheat / overlays (suspender pode partir o jogo)
-    "steam", "epicgameslauncher", "battle.net", "battlenet", "origin",
-    "eadesktop", "ea desktop", "ubisoft", "uplay", "riotclient", "rockstar",
-    "socialclub", "galaxyclient", "vgc", "vgtray", "easyanti", "battleye",
-    "beservice", "faceit", "anticheat", "punkbuster", "rtss", "rtsshooks",
-    "msiafterburner", "nahimic", "sonicstudio", "armoury",// Comunicação / Voz
+    // Launchers Oficiais (incluindo executáveis auxiliares como Launcher.exe da Rockstar)
+    "steam", "epicgameslauncher", "epicwebhelper", "battle.net", "battlenet",
+    "agent.exe", "origin", "eadesktop", "ea desktop", "eabackgroundservice",
+    "ealauncher", "ubisoft", "uplay", "upc.exe", "riotclient", "rockstar",
+    "socialclub", "launcher.exe", "launcherpatcher", "galaxyclient",
+    "xboxapp", "xboxpcapp", "playnite", "curseforge", "goggalaxy",
+    // Anti-cheat / Overlays / Ferramentas de GPU
+    "vgc", "vgtray", "easyanti", "battleye", "beservice", "bedaisy",
+    "faceit", "anticheat", "punkbuster", "punkbstr", "ricochet",
+    "rtss", "rtsshooks", "msiafterburner", "nahimic", "sonicstudio", "armoury",
+    // Clientes de Mods e Jogos Populares
+    "fivem", "redm", "cfx", "gta5", "gtav", "playgtav", "rdr2",
+    "cs2", "csgo", "valorant", "fortnite", "r5apex", "cod.exe",
+    "modernwarfare", "blackops", "rainbow6", "rainbowsix", "rocketleague",
+    "eafc", "fifa", "league of legends", "leagueclient", "overwatch",
+    "pubg", "tslgame", "escapefromtarkov", "rustclient", "rust.exe",
+    "minecraft", "javaw", "roblox", "destiny2", "dota2", "deadbydaylight",
+    "helldivers2", "cyberpunk2077", "witcher3", "eldenring", "bg3",
+    "forzahorizon", "assettocorsa", "acc.exe", "iracing", "beamng",
+    "eurotrucks2", "amtrucks",
+    // Comunicação / Voz
     "discord", "ts3client", "teamspeak", "mumble", "guilded",
     // Gravação / Clipes / Streaming
     "obs64", "obs32", "obs-ffmpeg-mux", "streamlabs", "medal",
@@ -107,7 +121,7 @@ impl ProcessManager {
             let Some(exe) = process.exe() else {
                 continue;
             };
-            if is_system_path(exe) {
+            if is_system_path(exe) || is_game_or_launcher_path(exe) {
                 continue;
             }
 
@@ -254,7 +268,7 @@ pub fn free_memory(protected: &HashSet<String>) -> Result<MemoryFreed, String> {
         let Some(exe) = process.exe() else {
             continue;
         };
-        if is_system_path(exe) {
+        if is_system_path(exe) || is_game_or_launcher_path(exe) {
             continue;
         }
         // Processos muito pequenos: ganho irrisório e mais risco de stutter.
@@ -287,6 +301,28 @@ fn is_system_path(exe: &Path) -> bool {
         .to_ascii_lowercase();
 
     exe.starts_with(&format!("{}\\", windows)) || exe.contains("\\windowsapps\\")
+}
+
+/// Protege qualquer executável instalado dentro das pastas oficiais de bibliotecas
+/// e launchers de jogos (Steam, Rockstar Games, Epic Games, Riot Games, Ubisoft, EA, etc.).
+fn is_game_or_launcher_path(exe: &Path) -> bool {
+    let path = exe.to_string_lossy().to_ascii_lowercase();
+    const PROTECTED_FOLDERS: &[&str] = &[
+        "\\steamapps\\",
+        "\\steam\\",
+        "\\rockstar games\\",
+        "\\epic games\\",
+        "\\riot games\\",
+        "\\ubisoft\\",
+        "\\ea games\\",
+        "\\electronic arts\\",
+        "\\battle.net\\",
+        "\\gog galaxy\\",
+        "\\xboxgames\\",
+        "\\fivem\\",
+        "\\redm\\",
+    ];
+    PROTECTED_FOLDERS.iter().any(|folder| path.contains(folder))
 }
 
 #[cfg(windows)]
