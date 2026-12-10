@@ -1,0 +1,38 @@
+{
+	"name": "otm-gaming-optimizer",
+	"version": "0.1.0",
+	"type": "module",
+	"description": "OTM Gaming Optimizer - Inspired by hone.gg",
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build",
+		"preview": "vite preview",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"tauri": "tauri",
+		"tauri:dev": "cargo tauri dev",
+		"tauri:dev:admin": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tauri-dev-admin.ps1",
+		"tauri:build": "cargo tauri build"
+	},
+	"dependencies": {
+		"@sveltejs/kit": "2.x",
+		"@tauri-apps/api": "^2.0.0",
+		"@tauri-apps/plugin-updater": "^2.14.1",
+		"firebase": "^13.5.0",
+		"svelte": "4.x",
+		"svelte-preprocess": "6.x"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-static": "^3.0.0",
+		"@sveltejs/vite-plugin-svelte": "^3.1.2",
+		"@tauri-apps/cli": "^2.13.0",
+		"autoprefixer": "^10.4.19",
+		"postcss": "^8.4.38",
+		"tailwindcss": "^3.4.3",
+		"typescript": "5.x",
+		"vite": "5.x"
+	},
+	"allowScripts": {
+		"esbuild@0.21.5": true
+	}
+}

@@ -1,0 +1,19 @@
+[package]
+name = "otm"
+version = "0.1.0"
+description = "OTM Gaming Optimizer"
+edition = "2021"
+
+[dependencies]
+# `tray-icon` ativa o ícone na bandeja do sistema (minimizar para a bandeja).
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Security_Cryptography", "Win32_System_SystemInformation"] }
+sysinfo = { version = "0.35", features = ["windows"] }
+winreg = "0.52"
+lazy_static = "1.4"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

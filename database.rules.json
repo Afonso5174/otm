@@ -1,0 +1,32 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "Usuarios": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid && auth.token.email_verified === true",
+        ".write": "auth != null && auth.uid === $uid && auth.token.email_verified === true && !data.exists() && newData.hasChildren(['HWID']) && newData.numChildren() === 1",
+        "HWID": {
+          ".validate": "newData.isString() && newData.val().matches(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/)"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+
+    "ChavesRegisto": {
+      "$key": {
+        ".read": "auth != null && auth.token.email_verified === true",
+        ".write": "auth != null && auth.token.email_verified === true && data.val() === true && newData.val() === false",
+        ".validate": "newData.isBoolean()"
+      }
+    },
+
+    "AppInfo": {
+      ".read": true,
+      ".write": false
+    }
+  }
+}
