@@ -36,7 +36,18 @@ const PROTECTED_KEYWORDS: &[&str] = &[
     "eadesktop", "ea desktop", "ubisoft", "uplay", "riotclient", "rockstar",
     "socialclub", "galaxyclient", "vgc", "vgtray", "easyanti", "battleye",
     "beservice", "faceit", "anticheat", "punkbuster", "rtss", "rtsshooks",
-    "msiafterburner", "nahimic", "sonicstudio", "armoury",
+    "msiafterburner", "nahimic", "sonicstudio", "armoury",// Comunicação / Voz
+    "discord", "ts3client", "teamspeak", "mumble", "guilded",
+    // Gravação / Clipes / Streaming
+    "obs64", "obs32", "obs-ffmpeg-mux", "streamlabs", "medal",
+    "overwolf", "outplayed", "gamebar", "gamingservices",
+    // Áudio e Microfone
+    "voicemeeter", "equalizerapo", "fxsound", "wavelink", "sonar", "dolby",
+    // Ventoinhas, RGB e Periféricos extra
+    "fancontrol", "openrgb", "signalrgb", "nzxt", "lghub", "synapse",
+    "ngenuity", "wooting", "ds4windows", "rewasd",
+    // Plataformas Competitivas e Rede
+    "esea", "gamersclub", "exitlag", "noping", "lagofast", "crosshairx",
     // Drivers/utilitários de hardware e periféricos
     "nvidia", "amd", "igfx", "razer", "icue", "corsair", "ghub", "logitech",
 ];

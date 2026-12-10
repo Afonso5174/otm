@@ -698,9 +698,43 @@ pub async fn detect_running_games(state: State<'_, AppState>) -> Result<GameDete
         }
     }
 
-    Ok(GameDetectionResult {
+Ok(GameDetectionResult {
         overlays: games.clone(),
         games,
         processes,
     })
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct SocdPayload {
+    pub enabled: bool,
+    pub preset: String,         // "wasd" | "arrows" | "custom"
+    pub custom_binds: [u32; 4], // [Left, Right, Up, Down]
+    pub disable_bind: u32,      // Ex: 0x45 ('E') ou 0
+    pub esc_bind: u32,          // Ex: 0 ou VK code
+}
+
+#[tauri::command]
+pub async fn set_socd_state(config: SocdPayload) -> Result<bool, String> {
+    require_session()?;
+
+    let binds = match config.preset.as_str() {
+        "arrows" => [0x25, 0x27, 0x26, 0x28],
+        "custom" => config.custom_binds,
+        _ => [0x41, 0x44, 0x57, 0x53], // WASD
+    };
+
+    crate::services::socd::set_socd(
+        config.enabled,
+        binds,
+        config.disable_bind,
+        config.esc_bind,
+    );
+
+    Ok(crate::services::socd::is_socd_active())
+}
+
+#[tauri::command]
+pub async fn get_socd_state() -> Result<bool, String> {
+    Ok(crate::services::socd::is_socd_active())
 }

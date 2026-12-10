@@ -2,6 +2,7 @@ pub mod dpapi;
 pub mod hwid;
 pub mod optimizations;
 pub mod process_manager;
+pub mod socd;
 pub mod registry_optimizer;
 pub mod service_manager;
 

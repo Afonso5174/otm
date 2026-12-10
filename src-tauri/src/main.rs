@@ -157,7 +157,9 @@ fn main() {
             commands::revert_game_profile,
             commands::toggle_services,
             commands::toggle_service,
-            commands::get_services_status
+            commands::get_services_status,
+	    commands::set_socd_state,
+            commands::get_socd_state
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
