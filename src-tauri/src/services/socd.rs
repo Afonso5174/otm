@@ -4,10 +4,12 @@ use std::thread;
 
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, VIRTUAL_KEY,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
@@ -20,14 +22,15 @@ const DIR_RIGHT: usize = 1;
 const DIR_UP: usize = 2;
 const DIR_DOWN: usize = 3;
 
+const KEY_ESC_VK: u16 = 0x1B;
 const KEY_ESC_SCANCODE: u16 = 1;
 const OTM_EXTRA_INFO: usize = 0x4F544D;
 
 struct SocdRuntime {
     enabled: bool,
-    binds: [u32; 4],      // [Left, Right, Up, Down]
-    disable_bind: u32,     // Tecla que pausa enquanto premida (0 = desativada)
-    esc_bind: u32,         // Tecla extra para ESC (0 = desativada)
+    binds: [u32; 4],  // [Left, Right, Up, Down]
+    disable_bind: u32, // Tecla que pausa enquanto premida (0 = desativada)
+    esc_bind: u32,     // Tecla extra para ESC (0 = desativada)
     real: [bool; 4],
     virt: [bool; 4],
     disable_key_pressed: bool,
@@ -72,26 +75,35 @@ static SOCD_ACTIVE: AtomicBool = AtomicBool::new(false);
 static THREAD_RUNNING: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
-unsafe fn send_scancode(scancode: u16, is_up: bool) {
+fn build_key_input(vk: u32, scancode_ex: u32, is_up: bool) -> INPUT {
     let mut flags = KEYEVENTF_SCANCODE;
     if is_up {
         flags |= KEYEVENTF_KEYUP;
     }
+    // Teclas estendidas (setas, Insert, Delete, Home, End, PageUp/Down, R-Ctrl/R-Alt)
+    // devolvem prefixo 0xE0 ou 0xE1 em MAPVK_VK_TO_VSC_EX.
+    if (scancode_ex & 0xFF00) == 0xE000 || (scancode_ex & 0xFF00) == 0xE100 {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
 
-    let input = INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
-                wScan: scancode,
+                wVk: VIRTUAL_KEY(vk as u16),
+                wScan: (scancode_ex & 0xFF) as u16,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: OTM_EXTRA_INFO,
             },
         },
-    };
+    }
+}
 
-    SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+unsafe fn send_inputs(inputs: &[INPUT]) {
+    if !inputs.is_empty() {
+        SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    }
 }
 
 unsafe extern "system" fn low_level_keyboard_proc(
@@ -105,6 +117,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
     let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
 
+    // Ignorar eventos injetados por nós próprios ou por outro software
     if (kb.flags.0 & LLKHF_INJECTED.0) != 0 || kb.dwExtraInfo == OTM_EXTRA_INFO {
         return CallNextHookEx(HHOOK::default(), n_code, w_param, l_param);
     }
@@ -118,6 +131,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
     }
 
     let key = kb.vkCode;
+    let mut out_buf = [INPUT::default(); 2];
+    let mut out_len = 0usize;
+    let mut suppress_original = false;
 
     if let Ok(mut rt) = STATE.lock() {
         if !rt.enabled {
@@ -132,38 +148,80 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
         // Remap de ESC
         if rt.esc_bind != 0 && key == rt.esc_bind {
-            send_scancode(KEY_ESC_SCANCODE, is_up);
-            return CallNextHookEx(HHOOK::default(), n_code, w_param, l_param);
-        }
-
-        // SOCD "Last Wins"
-        if let Some(index) = rt.find_index(key) {
+            out_buf[0] = build_key_input(KEY_ESC_VK as u32, KEY_ESC_SCANCODE as u32, is_up);
+            out_len = 1;
+            suppress_original = true;
+        } else if let Some(index) = rt.find_index(key) {
             let opp_index = SocdRuntime::opposing_index(index);
+            let cur_vk = rt.binds[index];
             let opp_vk = rt.binds[opp_index];
-            let opp_scancode = MapVirtualKeyW(opp_vk, MAPVK_VK_TO_VSC_EX) as u16;
+            let cur_sc = MapVirtualKeyW(cur_vk, MAPVK_VK_TO_VSC_EX);
+            let opp_sc = MapVirtualKeyW(opp_vk, MAPVK_VK_TO_VSC_EX);
 
             if is_down {
-                rt.real[index] = true;
-                rt.virt[index] = true;
-                if rt.real[opp_index] && rt.virt[opp_index] && !rt.disable_key_pressed {
-                    send_scancode(opp_scancode, true);
-                    rt.virt[opp_index] = false;
+                // Ignorar auto-repeat do Windows quando a tecla já está fisicamente premida
+                if rt.real[index] {
+                    suppress_original = true;
+                } else {
+                    rt.real[index] = true;
+
+                    if rt.disable_key_pressed {
+                        rt.virt[index] = true;
+                        out_buf[0] = build_key_input(cur_vk, cur_sc, false);
+                        out_len = 1;
+                        suppress_original = true;
+                    } else {
+                        // Last Wins atómico: solta a oposta (se ativa) e prime a nova no mesmo SendInput
+                        if rt.real[opp_index] && rt.virt[opp_index] {
+                            out_buf[out_len] = build_key_input(opp_vk, opp_sc, true);
+                            out_len += 1;
+                            rt.virt[opp_index] = false;
+                        }
+                        if !rt.virt[index] {
+                            out_buf[out_len] = build_key_input(cur_vk, cur_sc, false);
+                            out_len += 1;
+                            rt.virt[index] = true;
+                        }
+                        suppress_original = true;
+                    }
                 }
             } else if is_up {
                 rt.real[index] = false;
-                rt.virt[index] = false;
-                if rt.real[opp_index] && !rt.disable_key_pressed {
-                    send_scancode(opp_scancode, false);
+
+                if rt.virt[index] {
+                    out_buf[out_len] = build_key_input(cur_vk, cur_sc, true);
+                    out_len += 1;
+                    rt.virt[index] = false;
+                }
+
+                // Se a oposta ainda estiver fisicamente segura, reativa-a imediatamente
+                if rt.real[opp_index] && !rt.virt[opp_index] && !rt.disable_key_pressed {
+                    out_buf[out_len] = build_key_input(opp_vk, opp_sc, false);
+                    out_len += 1;
                     rt.virt[opp_index] = true;
                 }
+
+                suppress_original = true;
             }
         }
     }
 
-    CallNextHookEx(HHOOK::default(), n_code, w_param, l_param)
+    // Enviar fora do Mutex para libertar o lock antes da chamada Win32
+    if out_len > 0 {
+        send_inputs(&out_buf[..out_len]);
+    }
+
+    if suppress_original {
+        LRESULT(1)
+    } else {
+        CallNextHookEx(HHOOK::default(), n_code, w_param, l_param)
+    }
 }
 
 pub fn set_socd(enabled: bool, binds: [u32; 4], disable_bind: u32, esc_bind: u32) {
+    // Antes de alterar estado ou desligar, liberta eventuais teclas virtuais presas
+    release_stuck_virtual_keys();
+
     if let Ok(mut rt) = STATE.lock() {
         rt.enabled = enabled;
         rt.binds = binds;
@@ -181,12 +239,38 @@ pub fn set_socd(enabled: bool, binds: [u32; 4], disable_bind: u32, esc_bind: u32
     }
 }
 
+fn release_stuck_virtual_keys() {
+    let mut to_release = [INPUT::default(); 4];
+    let mut count = 0usize;
+
+    if let Ok(mut rt) = STATE.lock() {
+        for i in 0..4 {
+            if rt.virt[i] {
+                let vk = rt.binds[i];
+                let sc = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
+                to_release[count] = build_key_input(vk, sc, true);
+                count += 1;
+                rt.virt[i] = false;
+            }
+        }
+    }
+
+    if count > 0 {
+        unsafe {
+            send_inputs(&to_release[..count]);
+        }
+    }
+}
+
 fn start_hook_thread() {
     if THREAD_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
 
     thread::spawn(|| unsafe {
+        // Prioridade máxima para evitar qualquer atraso de input durante o jogo
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+
         let tid = GetCurrentThreadId();
         HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
 
@@ -216,6 +300,7 @@ fn start_hook_thread() {
 
 pub fn stop_socd() {
     SOCD_ACTIVE.store(false, Ordering::SeqCst);
+    release_stuck_virtual_keys();
     if let Ok(mut rt) = STATE.lock() {
         rt.enabled = false;
         rt.reset_keys();

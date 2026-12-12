@@ -30,6 +30,8 @@ const PROTECTED_KEYWORDS: &[&str] = &[
     "mssense", "conhost",
     // A própria app e a webview
     "otm", "webview", "node",
+    // Browser e Reprodutores de Vídeo do Windows
+    "chrome", "microsoft.media.player", "video.ui", "wmplayer", "moviesandtv",
     // Launchers Oficiais (incluindo executáveis auxiliares como Launcher.exe da Rockstar)
     "steam", "epicgameslauncher", "epicwebhelper", "battle.net", "battlenet",
     "agent.exe", "origin", "eadesktop", "ea desktop", "eabackgroundservice",
