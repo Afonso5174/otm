@@ -10,7 +10,7 @@ return {
 	assets: new Set(["favicon.png","icon.png"]),
 	mimeTypes: {".png":"image/png"},
 	_: {
-		client: {start:"_app/immutable/entry/start.C1zqnMm2.js",app:"_app/immutable/entry/app.HLxO3u_c.js",imports:["_app/immutable/entry/start.C1zqnMm2.js","_app/immutable/chunks/Bs0O1CWI.js","_app/immutable/chunks/C6SoSuL2.js","_app/immutable/chunks/DCO4kNnR.js","_app/immutable/entry/app.HLxO3u_c.js","_app/immutable/chunks/C6SoSuL2.js","_app/immutable/chunks/B0ywmuex.js"],stylesheets:[],fonts:[],uses_env_dynamic_public:false},
+		client: {start:"_app/immutable/entry/start.C5DvCNug.js",app:"_app/immutable/entry/app.-SvP-LGU.js",imports:["_app/immutable/entry/start.C5DvCNug.js","_app/immutable/chunks/D5MXOVuq.js","_app/immutable/chunks/C6SoSuL2.js","_app/immutable/chunks/DCO4kNnR.js","_app/immutable/entry/app.-SvP-LGU.js","_app/immutable/chunks/C6SoSuL2.js","_app/immutable/chunks/B0ywmuex.js"],stylesheets:[],fonts:[],uses_env_dynamic_public:false},
 		nodes: [
 			__memo(() => import('./nodes/0.js')),
 			__memo(() => import('./nodes/1.js'))
