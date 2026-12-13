@@ -1,6 +1,6 @@
 {
 	"name": "otm-gaming-optimizer",
-	"version": "0.3.0",
+	"version": "0.5.0",
 	"type": "module",
 	"description": "OTM Gaming Optimizer - Inspired by hone.gg",
 	"scripts": {
@@ -28,6 +28,7 @@
 		"@tauri-apps/cli": "^2.13.0",
 		"autoprefixer": "^10.4.19",
 		"postcss": "^8.4.38",
+		"svelte-check": "^4.8.0",
 		"tailwindcss": "^3.4.3",
 		"typescript": "5.x",
 		"vite": "5.x"

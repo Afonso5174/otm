@@ -3,7 +3,7 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import { systemStatus, boosterState, gameProfiles, detectedGames, optimizations, actions } from '../lib/stores/appStore';
 	import { session, authActions } from '../lib/stores/licenseStore';
-	import type { SystemStatus, BoosterState, GameProfile, OptimizationInfo, OptimizationCategory } from '../lib/types';
+	import type { SystemStatus, BoosterState, GameProfile, OptimizationInfo, OptimizationCategory, AffinityMode, CpuTopology, PowerStatus, NetworkTargetResult } from '../lib/types';
 	import StatusCard from '../lib/components/StatusCard.svelte';
 	import SectionCard from '../lib/components/SectionCard.svelte';
 	import ToggleSwitch from '../lib/components/ToggleSwitch.svelte';
@@ -14,6 +14,42 @@
 	let busy = '';
 	let message = '';
 	let activeTab = 'dashboard';
+
+	// -------------------------------------------------------------------------
+	// Auto-Purge, whitelist, power, affinity and network state
+	// -------------------------------------------------------------------------
+	let purgeThreshold = 2048;
+
+	let customWhitelist: string[] = [];
+	let whitelistInput = '';
+	let whitelistBusy = false;
+
+	let powerStatus: PowerStatus | null = null;
+	let powerBusy = '';
+
+	let cpuTopology: CpuTopology | null = null;
+	let affinityByProcess: Record<string, { mode: AffinityMode; cores: number[] }> = {};
+	let affinityInitialized = false;
+
+	const affinityModes: { id: AffinityMode; label: string }[] = [
+		{ id: 'all', label: 'All' },
+		{ id: 'physical', label: 'Physical' },
+		{ id: 'custom', label: 'Custom' }
+	];
+
+	let networkResults: NetworkTargetResult[] = [];
+	let networkBusy = false;
+	let dnsBusy = false;
+	let dnsProvider = 'dhcp';
+
+	const dnsOptions: { id: string; label: string; ips: string }[] = [
+		{ id: 'cloudflare', label: 'Cloudflare', ips: '1.1.1.1 · 1.0.0.1' },
+		{ id: 'google', label: 'Google', ips: '8.8.8.8 · 8.8.4.4' },
+		{ id: 'quad9', label: 'Quad9', ips: '9.9.9.9 · 149.112.112.112' },
+		{ id: 'dhcp', label: 'Automatic', ips: 'DHCP' }
+	];
+
+	let importInput: HTMLInputElement | null = null;
 
 	const HISTORY_LENGTH = 60;
 	let cpuHistory: number[] = [];
@@ -58,14 +94,14 @@
 		}))
 		.filter((group) => group.items.length > 0);
 
-	$: appliedCount = $optimizations.filter((opt) => opt.applied).length;
-	$: totalCount = $optimizations.length;
+	$: appliedCount = $optimizations.filter((opt) => opt.supported && opt.applied).length;
+	$: totalCount = $optimizations.filter((opt) => opt.supported).length;
 	$: selectedLabel = selectedCategory === 'all'
 		? 'all categories'
 		: optimizationCategories.find((c) => c.id === selectedCategory)?.label ?? '';
 
 	$: categoryCounts = optimizationCategories.reduce<Record<string, string>>((acc, category) => {
-		const items = $optimizations.filter((opt) => opt.category === category.id);
+		const items = $optimizations.filter((opt) => opt.category === category.id && opt.supported);
 		acc[category.id] = `${items.filter((opt) => opt.applied).length}/${items.length}`;
 		return acc;
 	}, {});
@@ -193,18 +229,164 @@
 		}
 	}
 
+	// -------------------------------------------------------------------------
+	// Game Boost extras: Auto-Purge + custom whitelist
+	// -------------------------------------------------------------------------
+	async function loadCustomWhitelist() {
+		try {
+			customWhitelist = await actions.loadCustomWhitelist();
+		} catch {
+			customWhitelist = [];
+		}
+	}
+
+	async function addWhitelistEntry() {
+		const entry = whitelistInput.trim();
+		if (!entry || whitelistBusy) return;
+		whitelistBusy = true;
+		try {
+			customWhitelist = await actions.addCustomWhitelist(entry);
+			whitelistInput = '';
+			message = `${entry} added to the custom whitelist.`;
+		} catch (e) {
+			message = `Falhou: ${e}`;
+		} finally {
+			whitelistBusy = false;
+		}
+	}
+
+	async function removeWhitelistEntry(entry: string) {
+		if (whitelistBusy) return;
+		whitelistBusy = true;
+		try {
+			customWhitelist = await actions.removeCustomWhitelist(entry);
+			message = `${entry} removed from the custom whitelist.`;
+		} catch (e) {
+			message = `Falhou: ${e}`;
+		} finally {
+			whitelistBusy = false;
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Power management
+	// -------------------------------------------------------------------------
+	async function loadPowerStatus() {
+		powerStatus = await actions.getPowerStatus();
+	}
+
+	async function runPower(label: string, fn: () => Promise<string>) {
+		if (powerBusy) return;
+		powerBusy = label;
+		try {
+			message = await fn();
+			await loadPowerStatus();
+		} finally {
+			powerBusy = '';
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// CPU affinity
+	// -------------------------------------------------------------------------
+	function affinityFor(processName: string): { mode: AffinityMode; cores: number[] } {
+		return affinityByProcess[processName] ?? { mode: 'all', cores: [] };
+	}
+
+	function setAffinityMode(processName: string, mode: AffinityMode) {
+		const current = affinityFor(processName);
+		affinityByProcess = {
+			...affinityByProcess,
+			[processName]: { mode, cores: current.cores }
+		};
+	}
+
+	function toggleAffinityCore(processName: string, core: number) {
+		const current = affinityFor(processName);
+		const cores = current.cores.includes(core)
+			? current.cores.filter((value) => value !== core)
+			: [...current.cores, core].sort((a, b) => a - b);
+		affinityByProcess = {
+			...affinityByProcess,
+			[processName]: { mode: 'custom', cores }
+		};
+	}
+
+	// -------------------------------------------------------------------------
+	// Network monitor + DNS
+	// -------------------------------------------------------------------------
+	async function refreshNetwork() {
+		if (networkBusy) return;
+		networkBusy = true;
+		try {
+			networkResults = await actions.testNetworkLatency();
+		} catch (e) {
+			message = `Falhou: ${e}`;
+		} finally {
+			networkBusy = false;
+		}
+	}
+
+	async function switchDns(provider: string) {
+		if (dnsBusy) return;
+		dnsBusy = true;
+		try {
+			const result = await actions.setDnsProvider(provider);
+			message = result;
+			if (!result.startsWith('Falhou')) dnsProvider = provider;
+		} finally {
+			dnsBusy = false;
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Profile export / import
+	// -------------------------------------------------------------------------
+	function openImportDialog() {
+		importInput?.click();
+	}
+
+	async function handleImportFile(event: Event) {
+		const input = event.target as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file || busy) return;
+
+		busy = 'import';
+		message = '';
+		try {
+			const text = await file.text();
+			message = await actions.importProfile(text);
+			customWhitelist = await actions.loadCustomWhitelist();
+		} catch (e) {
+			message = `Falhou: ${e}`;
+		} finally {
+			busy = '';
+		}
+	}
+
+	function selectTab(id: string) {
+		activeTab = id;
+		if (id === 'network') void refreshNetwork();
+		if (id === 'profiles' && !powerStatus) void loadPowerStatus();
+		if (id === 'booster' && customWhitelist.length === 0) void loadCustomWhitelist();
+	}
+
 	const tabs = [
 		{ id: 'dashboard', label: 'Dashboard', icon: '🏠' },
 		{ id: 'booster', label: 'Game Boost', icon: '🚀' },
 		{ id: 'optimizer', label: 'Optimizer', icon: '⚙️' },
 		{ id: 'profiles', label: 'Profiles', icon: '🎯' },
+		{ id: 'network', label: 'Network', icon: '🌐' },
 		{ id: 'socd', label: 'SOCD Cleaner', icon: '⌨️' },
 		{ id: 'cleaner', label: 'Cleaner', icon: '🧹' }
 	];
 
 	const colorForValue = (value: number, thresholds: number[]): 'green' | 'yellow' | 'red' => {
-		if (value > thresholds[1]) return 'red';
-		if (value > thresholds[0]) return 'yellow';
+		const warning = thresholds[0] ?? 50;
+		const critical = thresholds[1] ?? 80;
+		if (value > critical) return 'red';
+		if (value > warning) return 'yellow';
 		return 'green';
 	};
 
@@ -241,6 +423,7 @@
 			if (document.hidden) return;
 			actions.fetchSystemStatus();
 			if (ticks++ % 3 === 0) actions.refreshBoosterStatus();
+			if (ticks % 10 === 0 && activeTab === 'network') void refreshNetwork();
 		};
 
 		const interval = setInterval(tick, 1000);
@@ -256,6 +439,9 @@
 		actions.refreshBoosterStatus();
 		actions.loadGameProfiles();
 		actions.loadOptimizations();
+		void loadCustomWhitelist();
+		void loadPowerStatus();
+		void actions.getCpuTopology().then((topology) => (cpuTopology = topology));
 
 		const unsubscribe = systemStatus.subscribe((current) => {
 			if (!current || current.memory_total === 0) return;
@@ -287,6 +473,19 @@
 		: 0;
 
 	$: liveGames = booster.auto_boost_game ? [booster.auto_boost_game] : $detectedGames;
+	$: purgeThreshold = booster.purge_threshold_mb || 2048;
+
+	$: if (!affinityInitialized && profiles.length > 0) {
+		const next: Record<string, { mode: AffinityMode; cores: number[] }> = {};
+		for (const profile of profiles) {
+			next[profile.process_name] = {
+				mode: profile.affinity_mode ?? 'all',
+				cores: profile.affinity_cores ?? []
+			};
+		}
+		affinityByProcess = next;
+		affinityInitialized = true;
+	}
 </script>
 
 <svelte:window on:keydown={handleKeyCapture} />
@@ -301,7 +500,7 @@
 		</div>
 		<nav class="flex-1 px-4 py-4 space-y-2">
 			{#each tabs as tab}
-				<button on:click={() => activeTab = tab.id} class="w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 {activeTab === tab.id ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}">
+				<button on:click={() => selectTab(tab.id)} class="w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 {activeTab === tab.id ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}">
 					<span class="text-xl">{tab.icon}</span>
 					<span class="font-medium">{tab.label}</span>
 					{#if activeTab === tab.id}<div class="ml-auto w-1.5 h-1.5 rounded-full bg-cyan-400"></div>{/if}
@@ -467,8 +666,61 @@
 									<span class="text-2xl">{busy === 'freemem' ? '⏳' : '🧠'}</span>
 								</button>
 							</div>
+							<div class="mt-4 p-4 bg-slate-800/30 rounded-2xl border border-slate-700/30">
+								<div class="flex items-center justify-between gap-4">
+									<div>
+										<p class="font-bold text-slate-200">Auto-Purge RAM</p>
+										<p class="text-xs text-slate-500 mt-1">Limpa working sets quando a RAM livre descer abaixo de {purgeThreshold} MB (máx. 1x por minuto).</p>
+									</div>
+									<ToggleSwitch checked={booster.auto_purge} disabled={busy === 'purge'} onEvent={(checked) => run('purge', () => actions.setAutoPurge(checked, purgeThreshold))} />
+								</div>
+								<div class="flex flex-wrap gap-2 mt-3">
+									{#each [1024, 2048, 4096] as threshold}
+										<button
+											on:click={() => run('purge', () => actions.setAutoPurge(booster.auto_purge, threshold))}
+											disabled={busy === 'purge'}
+											class="px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors {booster.purge_threshold_mb === threshold ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-slate-900/40 text-slate-400 border-slate-700/40 hover:border-slate-600'}"
+										>
+											{threshold} MB
+										</button>
+									{/each}
+								</div>
+							</div>
 							{#if booster.is_boosting && booster.auto_boost_game}
 								<p class="text-xs text-cyan-300/80 mt-4">Ativado automaticamente por <span class="font-bold">{booster.auto_boost_game}</span>.</p>
+							{/if}
+						</div>
+					</div>
+					<div class="p-6 bg-slate-900/50 rounded-2xl border border-slate-800/50">
+						<div class="flex items-center justify-between gap-3 mb-2">
+							<h4 class="font-bold text-slate-200 flex items-center gap-2"><span>🛡️</span> Custom Whitelist</h4>
+							<span class="text-[10px] font-bold uppercase tracking-widest text-slate-500">{customWhitelist.length} exclusion(s)</span>
+						</div>
+						<p class="text-xs text-slate-500">Executáveis que nunca são suspensos nem têm a RAM limpa. Guardado em <span class="font-mono text-slate-400">%LOCALAPPDATA%\OTM\custom_whitelist.json</span>.</p>
+						<div class="flex gap-2 mt-4">
+							<input
+								bind:value={whitelistInput}
+								on:keydown={(event) => { if (event.key === 'Enter') addWhitelistEntry(); }}
+								placeholder="spotify.exe"
+								class="flex-1 bg-slate-900/60 border border-slate-700/60 rounded-xl px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/40"
+							/>
+							<button
+								on:click={addWhitelistEntry}
+								disabled={whitelistBusy || !whitelistInput.trim()}
+								class="px-4 py-2 rounded-xl bg-cyan-500/10 hover:bg-cyan-500 text-cyan-400 hover:text-white border border-cyan-500/20 font-bold text-sm transition-all disabled:opacity-40"
+							>
+								Add
+							</button>
+						</div>
+						<div class="flex flex-wrap gap-2 mt-3">
+							{#each customWhitelist as entry}
+								<span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800/60 border border-slate-700/50 text-xs font-mono text-slate-300">
+									{entry}
+									<button on:click={() => removeWhitelistEntry(entry)} disabled={whitelistBusy} title="Remove" class="text-slate-500 hover:text-rose-400 transition-colors">✕</button>
+								</span>
+							{/each}
+							{#if customWhitelist.length === 0}
+								<p class="text-xs text-slate-600 italic">No custom exclusions yet.</p>
 							{/if}
 						</div>
 					</div>
@@ -517,6 +769,19 @@
 					</div>
 
 					<div class="flex flex-wrap gap-2">
+						<button on:click={() => run('restore-point', () => actions.createRestorePoint())} disabled={busy !== ''} class="px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 hover:bg-emerald-500/20 transition-colors disabled:opacity-40">
+							🛡️ {busy === 'restore-point' ? 'Creating...' : 'Create Restore Point'}
+						</button>
+						<button on:click={() => run('export', () => actions.exportProfile())} disabled={busy !== ''} class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-900/40 text-slate-300 border border-slate-800 hover:border-slate-700 transition-colors disabled:opacity-40">
+							⬇️ Export Profile
+						</button>
+						<button on:click={openImportDialog} disabled={busy !== ''} class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-900/40 text-slate-300 border border-slate-800 hover:border-slate-700 transition-colors disabled:opacity-40">
+							⬆️ Import Profile
+						</button>
+						<input bind:this={importInput} on:change={handleImportFile} type="file" accept=".json,application/json" class="hidden" />
+					</div>
+
+					<div class="flex flex-wrap gap-2">
 						<button on:click={() => selectedCategory = 'all'} class="px-4 py-2 rounded-xl text-sm font-semibold border transition-colors {selectedCategory === 'all' ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-slate-900/40 text-slate-400 border-slate-800 hover:border-slate-700'}">
 							All
 						</button>
@@ -550,7 +815,7 @@
 							</div>
 							<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
 								{#each group.items as opt (opt.id)}
-									<div class="p-4 rounded-2xl bg-slate-900/40 border transition-colors {opt.applied ? 'border-cyan-500/25' : 'border-slate-800/70'}">
+									<div class="p-4 rounded-2xl bg-slate-900/40 border transition-colors {opt.applied ? 'border-cyan-500/25' : 'border-slate-800/70'} {opt.supported ? '' : 'opacity-60'}">
 										<div class="flex items-start justify-between gap-4">
 											<div class="min-w-0">
 												<div class="flex items-center gap-2 flex-wrap">
@@ -558,11 +823,18 @@
 													{#if opt.requires_restart}
 														<span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">Reboot</span>
 													{/if}
+													{#if !opt.supported}
+														<span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-700/40 text-slate-400 border border-slate-600/40" title="Este componente não existe nesta instalação do Windows">N/A</span>
+													{/if}
 												</div>
 												<p class="text-xs text-slate-500 mt-1 leading-relaxed">{opt.description}</p>
-												<span class="inline-block mt-2 text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border {riskMeta[opt.risk].className}">{riskMeta[opt.risk].label}</span>
+												<span class="inline-block mt-2 text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border {riskMeta[opt.risk]?.className ?? 'bg-slate-500/10 text-slate-400 border-slate-500/20'}">{riskMeta[opt.risk]?.label ?? opt.risk}</span>
 											</div>
-											<ToggleSwitch checked={opt.applied} disabled={busy === opt.id} labelOn="" labelOff="" onEvent={(enabled) => toggleOptimization(opt, enabled)} />
+											{#if opt.supported}
+												<ToggleSwitch checked={opt.applied} disabled={busy === opt.id} labelOn="" labelOff="" onEvent={(enabled) => toggleOptimization(opt, enabled)} />
+											{:else}
+												<span class="text-[10px] font-bold uppercase tracking-widest text-slate-600">Indisponível</span>
+											{/if}
 										</div>
 									</div>
 								{/each}
@@ -587,6 +859,30 @@
 						<h2 class="text-3xl font-bold">Game Profiles</h2>
 						<p class="text-slate-500 text-sm mt-2 max-w-2xl">Otimiza o processo do jogo em execução: prioridade HIGH, otimizações de fullscreen desativadas e preferência pela GPU dedicada no registo do Windows.</p>
 					</div>
+					<div class="p-6 bg-slate-900/40 rounded-3xl border border-slate-800/60">
+						<div class="flex flex-wrap items-center justify-between gap-4">
+							<div>
+								<h3 class="text-lg font-bold text-slate-100 flex items-center gap-2">⚡ Power Management</h3>
+								<p class="text-xs text-slate-500 mt-1 max-w-xl">Ativa o plano Ultimate Performance e desativa o USB Selective Suspend para reduzir micro-cortes em periféricos.</p>
+								<div class="flex flex-wrap gap-2 mt-2 text-[10px] font-semibold uppercase tracking-wider">
+									<span class="px-2 py-1 rounded-lg bg-slate-800/60 border border-slate-700/40 text-slate-400">Plan: {powerStatus?.active_scheme ?? '—'}</span>
+									<span class="px-2 py-1 rounded-lg {powerStatus?.ultimate_available ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300' : 'bg-slate-800/60 border border-slate-700/40 text-slate-500'}">Ultimate: {powerStatus?.ultimate_available ? 'ready' : 'not created'}</span>
+									<span class="px-2 py-1 rounded-lg {powerStatus?.usb_suspend_disabled ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300' : 'bg-slate-800/60 border border-slate-700/40 text-slate-500'}">USB suspend: {powerStatus?.usb_suspend_disabled ? 'off' : 'on'}</span>
+								</div>
+							</div>
+							<div class="flex flex-wrap gap-2">
+								<button on:click={() => runPower('plan', () => actions.applyUltimatePerformance())} disabled={powerBusy !== ''} class="px-4 py-2 rounded-xl bg-cyan-500/10 hover:bg-cyan-500 text-cyan-400 hover:text-white border border-cyan-500/20 text-sm font-bold transition-all disabled:opacity-40">
+									{powerBusy === 'plan' ? 'Applying...' : 'Ultimate Performance'}
+								</button>
+								<button on:click={() => runPower('usb', () => actions.disableUsbSuspend())} disabled={powerBusy !== ''} class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-sm font-bold transition-all disabled:opacity-40">
+									{powerBusy === 'usb' ? 'Applying...' : 'Disable USB Suspend'}
+								</button>
+								<button on:click={() => runPower('restore', () => actions.restorePowerDefaults())} disabled={powerBusy !== ''} class="px-4 py-2 rounded-xl bg-slate-900/60 hover:bg-slate-800 text-slate-400 border border-slate-800 text-sm font-bold transition-all disabled:opacity-40">
+									{powerBusy === 'restore' ? 'Restoring...' : 'Restore Defaults'}
+								</button>
+							</div>
+						</div>
+					</div>
 					<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
 						{#each profiles as profile}
 							<div class="bg-slate-900/40 rounded-3xl border border-slate-800/60 p-6 flex flex-col group hover:border-cyan-500/30 transition-all">
@@ -596,9 +892,34 @@
 								</div>
 								<h3 class="text-xl font-bold text-slate-100">{profile.name}</h3>
 								<p class="text-xs text-slate-500 mt-1">Prioridade HIGH, fullscreen otimizado e preferência pela GPU dedicada.</p>
-								<div class="text-[10px] text-slate-600 font-mono mt-2 mb-5">{profile.process_name}</div>
+								<div class="text-[10px] text-slate-600 font-mono mt-2">{profile.process_name}</div>
+								<div class="mt-4 mb-5">
+									<p class="text-[9px] font-bold uppercase tracking-widest text-slate-500 mb-1">CPU Affinity</p>
+									<div class="flex gap-1">
+										{#each affinityModes as mode}
+											<button
+												on:click={() => setAffinityMode(profile.process_name, mode.id)}
+												class="flex-1 px-2 py-1.5 rounded-lg text-[10px] font-bold border transition-colors {affinityFor(profile.process_name).mode === mode.id ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-slate-800/40 text-slate-500 border-slate-700/40 hover:bg-slate-800'}"
+											>
+												{mode.label}
+											</button>
+										{/each}
+									</div>
+									{#if affinityFor(profile.process_name).mode === 'custom'}
+										<div class="flex flex-wrap gap-1 mt-2">
+											{#each Array(cpuTopology?.logical_processors ?? 8) as _, core}
+												<button
+													on:click={() => toggleAffinityCore(profile.process_name, core)}
+													class="w-6 h-6 rounded text-[10px] font-bold border transition-colors {affinityFor(profile.process_name).cores.includes(core) ? 'bg-cyan-500 text-slate-950 border-cyan-400' : 'bg-slate-900 text-slate-500 border-slate-700 hover:border-cyan-500/40'}"
+												>
+													{core}
+												</button>
+											{/each}
+										</div>
+									{/if}
+								</div>
 								<div class="mt-auto flex items-center gap-2">
-									<button on:click={() => run('profile-' + profile.process_name, () => actions.applyGameProfile(profile))} disabled={busy === 'profile-' + profile.process_name} class="flex-1 py-2.5 bg-cyan-500/10 hover:bg-cyan-500 text-cyan-400 hover:text-white rounded-xl font-bold transition-all border border-cyan-500/20">
+									<button on:click={() => run('profile-' + profile.process_name, () => actions.applyGameProfile(profile, affinityFor(profile.process_name).mode, affinityFor(profile.process_name).cores))} disabled={busy === 'profile-' + profile.process_name} class="flex-1 py-2.5 bg-cyan-500/10 hover:bg-cyan-500 text-cyan-400 hover:text-white rounded-xl font-bold transition-all border border-cyan-500/20">
 										{busy === 'profile-' + profile.process_name ? 'Applying...' : 'Optimize'}
 									</button>
 									<button on:click={() => run('revert-' + profile.process_name, () => actions.revertGameProfile(profile))} disabled={busy === 'revert-' + profile.process_name} title="Reverter tweaks deste jogo" class="px-3 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-xl font-bold transition-all border border-slate-700">
@@ -607,6 +928,75 @@
 								</div>
 							</div>
 						{/each}
+					</div>
+				</div>
+			{/if}
+
+			{#if activeTab === 'network'}
+				<div class="max-w-5xl mx-auto space-y-6">
+					<div class="flex flex-wrap items-end justify-between gap-4">
+						<div>
+							<h2 class="text-3xl font-bold">Network Monitor</h2>
+							<p class="text-slate-500 text-sm mt-2 max-w-2xl">Latência TCP e jitter para servidores de referência na Europa. O teste repete automaticamente a cada 10 segundos enquanto esta aba estiver aberta.</p>
+						</div>
+						<button on:click={refreshNetwork} disabled={networkBusy} class="px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-sm transition-all disabled:opacity-40">
+							{networkBusy ? 'Testing...' : 'Run Test Now'}
+						</button>
+					</div>
+
+					<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+						{#each networkResults as result}
+							<div class="p-5 rounded-2xl border transition-colors {result.ok ? 'bg-slate-900/50 border-slate-800/70' : 'bg-rose-500/5 border-rose-500/20'}">
+								<div class="flex items-start justify-between gap-3">
+									<div>
+										<p class="font-bold text-slate-100">{result.name}</p>
+										<p class="text-[10px] uppercase tracking-widest text-slate-500 font-bold mt-0.5">{result.region}</p>
+									</div>
+									<span class="text-[9px] font-bold uppercase tracking-wider px-2 py-1 rounded-lg border {result.ok ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20' : 'bg-rose-500/10 text-rose-300 border-rose-500/20'}">
+										{result.ok ? 'Online' : 'Failed'}
+									</span>
+								</div>
+								{#if result.ok}
+									<div class="grid grid-cols-3 gap-2 mt-4 text-center">
+										<div class="p-3 bg-slate-800/30 rounded-xl">
+											<p class="text-2xl font-bold text-cyan-400">{result.avg_ms}<span class="text-xs font-normal text-slate-500"> ms</span></p>
+											<p class="text-[9px] text-slate-500 uppercase font-bold tracking-widest mt-1">Average</p>
+										</div>
+										<div class="p-3 bg-slate-800/30 rounded-xl">
+											<p class="text-2xl font-bold {result.jitter_ms > 10 ? 'text-amber-400' : 'text-cyan-400'}">{result.jitter_ms}</p>
+											<p class="text-[9px] text-slate-500 uppercase font-bold tracking-widest mt-1">Jitter</p>
+										</div>
+										<div class="p-3 bg-slate-800/30 rounded-xl">
+											<p class="text-2xl font-bold text-slate-300">{result.min_ms}</p>
+											<p class="text-[9px] text-slate-500 uppercase font-bold tracking-widest mt-1">Best</p>
+										</div>
+									</div>
+								{:else}
+									<p class="text-xs text-rose-300 mt-3">{result.error}</p>
+								{/if}
+							</div>
+						{/each}
+						{#if networkResults.length === 0}
+							<div class="md:col-span-2 text-center py-12 text-slate-600 text-sm">Run a test to measure latency and jitter.</div>
+						{/if}
+					</div>
+
+					<div class="p-6 bg-slate-900/40 rounded-3xl border border-slate-800/60">
+						<h3 class="text-lg font-bold flex items-center gap-2">🌐 DNS Switcher</h3>
+						<p class="text-xs text-slate-500 mt-1">Aplica DNS de baixa latência a todos os adaptadores físicos ativos e limpa o cache do resolver.</p>
+						<div class="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4">
+							{#each dnsOptions as option}
+								<button
+									on:click={() => switchDns(option.id)}
+									disabled={dnsBusy}
+									class="p-3 rounded-xl border text-left transition-colors disabled:opacity-40 {dnsProvider === option.id ? 'bg-cyan-500/15 border-cyan-500/30' : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'}"
+								>
+									<span class="block text-sm font-bold {dnsProvider === option.id ? 'text-cyan-300' : 'text-slate-200'}">{option.label}</span>
+									<span class="block text-[10px] font-mono text-slate-500 mt-0.5">{option.ips}</span>
+								</button>
+							{/each}
+						</div>
+						<p class="text-[10px] text-slate-600 mt-3">Alterar DNS requer privilégios de administrador. O <span class="font-mono">ipconfig /flushdns</span> é executado automaticamente.</p>
 					</div>
 				</div>
 			{/if}
@@ -667,7 +1057,7 @@
 													? ['A', 'D', 'W', 'S'][i]
 													: socdPreset === 'arrows'
 														? ['← Left', '→ Right', '↑ Up', '↓ Down'][i]
-														: vkToLabel(socdCustomBinds[i])}
+														: vkToLabel(socdCustomBinds[i] ?? 0)}
 										</button>
 									</div>
 								{/each}

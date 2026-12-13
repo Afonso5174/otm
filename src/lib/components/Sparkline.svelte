@@ -22,8 +22,8 @@
 		.map(([x, y], index) => `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
 		.join(' ');
 
-	$: area = points.length > 1
-		? `${line} L${points[points.length - 1][0].toFixed(1)},${height} L0,${height} Z`
+	$: area = points.length > 1 && points[points.length - 1]
+		? `${line} L${points[points.length - 1]![0].toFixed(1)},${height} L0,${height} Z`
 		: '';
 
 	$: last = points.length ? points[points.length - 1] : null;

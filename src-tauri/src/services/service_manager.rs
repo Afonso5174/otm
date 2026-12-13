@@ -114,6 +114,16 @@ impl ServiceManager {
             .and_then(|k| k.get_value::<u32, _>("Start").ok())
     }
 
+    /// True quando o serviço existe nesta instalação do Windows.
+    pub fn exists(&self, name: &str) -> bool {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(
+                format!("SYSTEM\\CurrentControlSet\\Services\\{}", name),
+                KEY_READ,
+            )
+            .is_ok()
+    }
+
     pub fn is_disabled(&self, name: &str) -> bool {
         self.read_start(name) == Some(4)
     }
@@ -151,6 +161,9 @@ impl ServiceManager {
     pub fn toggle(&self, disable: bool) -> Result<Vec<String>, String> {
         let mut changes = Vec::new();
         for def in SERVICES {
+            if !self.exists(def.name) {
+                continue;
+            }
             if disable != self.is_disabled(def.name) {
                 self.set_service_state(def.name, disable, def.default_start)?;
                 changes.push(def.name.to_string());
@@ -171,6 +184,11 @@ impl ServiceManager {
             .iter()
             .find(|s| s.name == name)
             .ok_or_else(|| format!("Serviço '{}' não encontrado", name))?;
+
+        // Serviços ausentes nesta edição do Windows são ignorados sem erro.
+        if !self.exists(name) {
+            return Ok(disable);
+        }
 
         if disable != self.is_disabled(name) {
             self.set_service_state(name, disable, def.default_start)?;

@@ -13,8 +13,15 @@ Um otimizador de performance para jogos inspirado em hone.gg e Razer Cortex, ree
 ## Recursos
 
 - **Game Booster** - Suspensão de processos em segundo plano
+- **Auto-Purge RAM** - Limpa working sets quando a RAM livre cai abaixo do limite (cooldown de 60 s)
+- **Timer Resolution 0.5 ms** - Ativado com o Game Boost e restaurado ao desligar
 - **System Booster** - Otimizações de registro TCP e prioridade CPU
-- **Game Profiles** - Presets para FPS, Battle Royale, MOBA, RPG
+- **Game Profiles** - Presets para FPS, Battle Royale, MOBA, RPG, com CPU affinity (all / physical / custom)
+- **Power Management** - Ultimate Performance e desativação do USB Selective Suspend, com restauro
+- **Network Monitor** - Latência e jitter TCP para Cloudflare, Google, Valve e Riot
+- **DNS Switcher** - Cloudflare, Google, Quad9 ou DHCP automático + flush de DNS
+- **Custom Whitelist** - Executáveis que nunca são suspensos nem limpos
+- **Safety** - Create Restore Point e exportação/importação do perfil de tweaks
 - **System Cleaner** - Limpeza de cache do Windows, Chrome, Firefox, Discord
 - **Game Detection** - Detecta jogos em execução
 

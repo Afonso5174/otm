@@ -12,6 +12,41 @@ export interface GameProfile {
 	category: string;
 	cpu_priority: number;
 	memory_limit?: number;
+	affinity_mode: AffinityMode;
+	affinity_cores: number[];
+}
+
+export type AffinityMode = 'all' | 'physical' | 'custom';
+
+export interface CpuTopology {
+	logical_processors: number;
+	physical_cores: number;
+	logical_mask: number;
+	physical_mask: number;
+}
+
+export interface PowerStatus {
+	active_scheme: string;
+	active_guid: string;
+	ultimate_available: boolean;
+	usb_suspend_disabled: boolean;
+}
+
+export interface NetworkTargetResult {
+	id: string;
+	name: string;
+	region: string;
+	ok: boolean;
+	avg_ms: number;
+	min_ms: number;
+	jitter_ms: number;
+	samples: number;
+	error: string | null;
+}
+
+export interface TimerResolutionStatus {
+	active: boolean;
+	resolution_ms: number;
 }
 
 export interface BoosterState {
@@ -20,6 +55,8 @@ export interface BoosterState {
 	auto_boost_game?: string | null;
 	auto_paused_for?: string | null;
 	freed_memory_mb: number;
+	auto_purge: boolean;
+	purge_threshold_mb: number;
 	disabled_services: string[];
 	suspended_processes: string[];
 }

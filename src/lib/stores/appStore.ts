@@ -8,7 +8,11 @@ import type {
 	RegistryStatus,
 	ServiceStatus,
 	OptimizationInfo,
-	OptimizationCategory
+	OptimizationCategory,
+	AffinityMode,
+	CpuTopology,
+	PowerStatus,
+	NetworkTargetResult
 } from '../types';
 
 export const systemStatus = writable<SystemStatus>({
@@ -25,6 +29,8 @@ export const boosterState = writable<BoosterState>({
 	auto_boost_game: null,
 	auto_paused_for: null,
 	freed_memory_mb: 0,
+	auto_purge: true,
+	purge_threshold_mb: 2048,
 	disabled_services: [],
 	suspended_processes: []
 });
@@ -123,6 +129,132 @@ export const actions = {
 			const result = await invoke<string>('free_memory_now');
 			await actions.refreshBoosterStatus();
 			log('FREE_MEMORY', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async setAutoPurge(enabled: boolean, thresholdMb: number): Promise<string> {
+		try {
+			const result = await invoke<string>('set_auto_purge', { enabled, thresholdMb });
+			await actions.refreshBoosterStatus();
+			log('AUTO_PURGE', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async createRestorePoint(): Promise<string> {
+		try {
+			const result = await invoke<string>('create_restore_point');
+			log('RESTORE_POINT', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async exportProfile(): Promise<string> {
+		try {
+			const result = await invoke<string>('export_profile');
+			log('EXPORT_PROFILE', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async importProfile(json: string): Promise<string> {
+		try {
+			const result = await invoke<string>('import_profile', { json });
+			await actions.loadOptimizations();
+			await actions.refreshBoosterStatus();
+			log('IMPORT_PROFILE', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async loadCustomWhitelist(): Promise<string[]> {
+		try {
+			return await invoke<string[]>('get_custom_whitelist');
+		} catch (e) {
+			console.error('Failed to load whitelist:', e);
+			return [];
+		}
+	},
+
+	async addCustomWhitelist(entry: string): Promise<string[]> {
+		const list = await invoke<string[]>('add_custom_whitelist', { entry });
+		log('WHITELIST_ADD', entry);
+		return list;
+	},
+
+	async removeCustomWhitelist(entry: string): Promise<string[]> {
+		const list = await invoke<string[]>('remove_custom_whitelist', { entry });
+		log('WHITELIST_REMOVE', entry);
+		return list;
+	},
+
+	async getCpuTopology(): Promise<CpuTopology | null> {
+		try {
+			return await invoke<CpuTopology>('get_cpu_topology');
+		} catch (e) {
+			console.error('Failed to load CPU topology:', e);
+			return null;
+		}
+	},
+
+	async getPowerStatus(): Promise<PowerStatus | null> {
+		try {
+			return await invoke<PowerStatus>('get_power_status');
+		} catch (e) {
+			console.error('Failed to load power status:', e);
+			return null;
+		}
+	},
+
+	async applyUltimatePerformance(): Promise<string> {
+		try {
+			const result = await invoke<string>('apply_ultimate_performance_plan');
+			log('POWER_PLAN', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async disableUsbSuspend(): Promise<string> {
+		try {
+			const result = await invoke<string>('disable_usb_selective_suspend');
+			log('USB_SUSPEND', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async restorePowerDefaults(): Promise<string> {
+		try {
+			const result = await invoke<string>('restore_power_defaults');
+			log('POWER_RESTORE', result);
+			return result;
+		} catch (e) {
+			return `Falhou: ${e}`;
+		}
+	},
+
+	async testNetworkLatency(): Promise<NetworkTargetResult[]> {
+		return await invoke<NetworkTargetResult[]>('test_network_latency');
+	},
+
+	async setDnsProvider(provider: string): Promise<string> {
+		try {
+			const result = await invoke<string>('set_dns_provider', { provider });
+			log('DNS_SWITCH', result);
 			return result;
 		} catch (e) {
 			return `Falhou: ${e}`;
@@ -261,9 +393,13 @@ export const actions = {
 		} catch (e) { return `Falhou: ${e}`; }
 	},
 
-	async applyGameProfile(profile: GameProfile): Promise<string> {
+	async applyGameProfile(profile: GameProfile, affinityMode?: AffinityMode, affinityCores?: number[]): Promise<string> {
 		try {
-			const result = await invoke<string>('apply_game_profile', { profileName: profile.name });
+			const result = await invoke<string>('apply_game_profile', {
+				profileName: profile.name,
+				affinityMode: affinityMode ?? profile.affinity_mode ?? 'all',
+				affinityCores: affinityCores ?? profile.affinity_cores ?? []
+			});
 			log('GAME_PROFILE', result);
 			return result;
 		} catch (e) { return `Falhou: ${e}`; }

@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
+use super::whitelist;
+
 #[cfg(windows)]
 mod nt {
     use windows::Win32::Foundation::{HANDLE, NTSTATUS};
@@ -96,6 +98,7 @@ impl ProcessManager {
 
         let own_pid = sysinfo::get_current_pid().ok();
         let foreground = foreground_pid();
+        let custom_whitelist = whitelist::load_set();
         let mut suspended = Vec::new();
 
         for (pid, process) in sys.processes() {
@@ -112,7 +115,10 @@ impl ProcessManager {
             if own_pid == Some(*pid) || foreground == Some(pid_u32) {
                 continue;
             }
-            if protected.contains(&name) || is_protected_name(&name) {
+            if protected.contains(&name)
+                || is_protected_name(&name)
+                || whitelist::matches(&custom_whitelist, &name)
+            {
                 continue;
             }
             // A sessão 0 é a sessão dos serviços do Windows: nunca mexer.
@@ -252,6 +258,7 @@ pub fn free_memory(protected: &HashSet<String>) -> Result<MemoryFreed, String> {
     let before = sys.available_memory();
     let own_pid = sysinfo::get_current_pid().ok();
     let foreground = foreground_pid();
+    let custom_whitelist = whitelist::load_set();
     let mut processes = 0usize;
 
     for (pid, process) in sys.processes() {
@@ -261,7 +268,10 @@ pub fn free_memory(protected: &HashSet<String>) -> Result<MemoryFreed, String> {
         if name.is_empty() || own_pid == Some(*pid) || foreground == Some(pid_u32) {
             continue;
         }
-        if protected.contains(&name) || is_protected_name(&name) {
+        if protected.contains(&name)
+            || is_protected_name(&name)
+            || whitelist::matches(&custom_whitelist, &name)
+        {
             continue;
         }
         if process.session_id().map(|s| s.as_u32()) == Some(0) {

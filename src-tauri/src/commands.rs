@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 use crate::models::{
     AppState, SystemStatus, BoosterState, GameProfile, ServiceStatus, GameDetectionResult,
@@ -14,6 +15,59 @@ lazy_static! {
     static ref PROCESS_MANAGER: Mutex<ProcessManager> = Mutex::new(ProcessManager::new());
     static ref REGISTRY_OPTIMIZER: Mutex<RegistryOptimizer> = Mutex::new(RegistryOptimizer::new());
     static ref SERVICE_MANAGER: Mutex<ServiceManager> = Mutex::new(ServiceManager::new());
+}
+
+/// Minimum interval between automatic RAM purges, to avoid stutters caused by
+/// trimming the same working sets over and over.
+const AUTO_PURGE_COOLDOWN: Duration = Duration::from_secs(60);
+static LAST_AUTO_PURGE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Amostras anteriores de CPU (idle, kernel, user) para calcular a utilização
+/// desde a leitura anterior. O `sysinfo` reporta 100% de forma errada em
+/// algumas builds do Windows, por isso usamos `GetSystemTimes`.
+static CPU_TIMES: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn system_cpu_usage() -> Option<f32> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetSystemTimes;
+
+    let mut idle = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+
+    unsafe {
+        GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()?;
+    }
+
+    let to_u64 = |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+    let idle = to_u64(idle);
+    let kernel = to_u64(kernel);
+    let user = to_u64(user);
+
+    let mut previous = CPU_TIMES.lock().ok()?;
+    let usage = match *previous {
+        Some((prev_idle, prev_kernel, prev_user)) => {
+            let idle_delta = idle.saturating_sub(prev_idle);
+            let total_delta =
+                kernel.saturating_sub(prev_kernel) + user.saturating_sub(prev_user);
+            if total_delta == 0 {
+                0.0
+            } else {
+                ((total_delta.saturating_sub(idle_delta)) as f64 / total_delta as f64 * 100.0)
+                    .clamp(0.0, 100.0) as f32
+            }
+        }
+        // Primeira amostra: ainda não existe delta temporal.
+        None => 0.0,
+    };
+    *previous = Some((idle, kernel, user));
+    Some(usage)
+}
+
+#[cfg(not(windows))]
+fn system_cpu_usage() -> Option<f32> {
+    None
 }
 
 /// Só fica true depois de o frontend validar sessão + licença + HWID.
@@ -40,10 +94,15 @@ pub async fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatu
         .lock()
         .map_err(|_| "Falha ao obter o estado do sistema.".to_string())?;
 
-    sys.refresh_cpu_usage();
     sys.refresh_memory();
 
-    let cpu_usage = sys.global_cpu_usage();
+    let cpu_usage = match system_cpu_usage() {
+        Some(usage) => usage,
+        None => {
+            sys.refresh_cpu_usage();
+            sys.global_cpu_usage()
+        }
+    };
     let memory_usage = sys.used_memory();
     let memory_total = sys.total_memory();
     drop(sys);
@@ -158,16 +217,24 @@ fn start_boost_internal(
     drop(booster);
     crate::set_tray_boost_state(app, true);
 
+    // Pedir 0.5 ms ao Windows enquanto o boost estiver ativo. Falhas não são
+    // fatais: o boost continua a funcionar sem a resolução elevada.
+    let timer_note = match crate::services::timer_resolution::enable() {
+        Ok(ms) => format!(" Timer resolution: {:.4} ms.", ms),
+        Err(_) => String::new(),
+    };
+
     let prefix = match &trigger_game {
         Some(game) => format!("Game Booster ativado automaticamente ({} detetado).", game),
         None => "Game Booster ativo.".to_string(),
     };
 
     Ok(format!(
-        "{} {} aplicações suspensas, {} MB de RAM libertados (retomadas ao desligar).",
+        "{} {} aplicações suspensas, {} MB de RAM libertados (retomadas ao desligar).{}",
         prefix,
         suspended.len(),
-        freed_mb
+        freed_mb,
+        timer_note
     ))
 }
 
@@ -198,6 +265,7 @@ fn stop_boost_internal(app: &AppHandle, state: &AppState, manual: bool) -> Resul
 
     drop(booster);
     crate::set_tray_boost_state(app, false);
+    crate::services::timer_resolution::restore();
 
     Ok(format!(
         "Game Booster parado. {} processos retomados.",
@@ -250,6 +318,46 @@ pub async fn set_auto_boost(
         "Auto Boost ativado: o booster liga-se quando detetar um jogo (ex.: FiveM).".to_string()
     } else {
         "Auto Boost desativado. Podes continuar a ativar o booster manualmente.".to_string()
+    })
+}
+
+#[tauri::command]
+pub async fn set_auto_purge(
+    state: State<'_, AppState>,
+    enabled: bool,
+    threshold_mb: Option<u64>,
+) -> Result<String, String> {
+    require_session()?;
+
+    let threshold = threshold_mb
+        .unwrap_or(crate::services::settings::DEFAULT_PURGE_THRESHOLD_MB)
+        .clamp(
+            crate::services::settings::MIN_PURGE_THRESHOLD_MB,
+            32 * 1024,
+        );
+
+    let settings = crate::services::settings::BoosterSettings {
+        auto_purge: enabled,
+        purge_threshold_mb: threshold,
+    };
+    settings.save()?;
+
+    {
+        let mut booster = state
+            .booster
+            .lock()
+            .map_err(|_| "Falha ao atualizar o estado do booster.".to_string())?;
+        booster.auto_purge = enabled;
+        booster.purge_threshold_mb = threshold;
+    }
+
+    Ok(if enabled {
+        format!(
+            "Auto-Purge RAM ativado: limpa working sets quando a RAM livre descer abaixo de {} MB (máx. 1x por minuto).",
+            threshold
+        )
+    } else {
+        "Auto-Purge RAM desativado.".to_string()
     })
 }
 
@@ -356,8 +464,63 @@ pub async fn set_session_authorized(
 pub fn start_auto_boost_monitor(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
+        auto_purge_tick(&app);
         auto_boost_tick(&app);
     });
+}
+
+/// Auto-Purge: enquanto o boost está ativo, verifica a RAM livre e limpa os
+/// working sets dos processos não protegidos quando passa abaixo do limite.
+/// O cooldown de 60 s evita stutters causados por limpezas repetidas.
+fn auto_purge_tick(app: &AppHandle) {
+    if !is_session_authorized() {
+        return;
+    }
+
+    let state = app.state::<AppState>();
+    let (is_boosting, auto_purge, threshold_mb) = {
+        let Ok(booster) = state.booster.lock() else {
+            return;
+        };
+        (
+            booster.is_boosting,
+            booster.auto_purge,
+            booster.purge_threshold_mb,
+        )
+    };
+
+    if !is_boosting || !auto_purge {
+        return;
+    }
+
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let available_mb = sys.available_memory() / (1024 * 1024);
+    if available_mb >= threshold_mb {
+        return;
+    }
+
+    {
+        let Ok(mut last) = LAST_AUTO_PURGE.lock() else {
+            return;
+        };
+        if let Some(previous) = *last {
+            if previous.elapsed() < AUTO_PURGE_COOLDOWN {
+                return;
+            }
+        }
+        *last = Some(Instant::now());
+    }
+
+    let protected = protected_processes(&state);
+    if let Ok(freed) = process_manager::free_memory(&protected) {
+        let freed_mb = freed.bytes / (1024 * 1024);
+        if freed_mb > 0 {
+            if let Ok(mut booster) = state.booster.lock() {
+                booster.freed_memory_mb = booster.freed_memory_mb.saturating_add(freed_mb);
+            }
+        }
+    }
 }
 
 fn auto_boost_tick(app: &AppHandle) {
@@ -425,6 +588,7 @@ pub async fn get_booster_status(state: State<'_, AppState>) -> Result<BoosterSta
 /// Retoma tudo o que esteja suspenso quando a app está a terminar.
 /// Evita deixar aplicações congeladas se o utilizador escolher "Sair".
 pub fn resume_suspended_on_exit() {
+    crate::services::timer_resolution::restore();
     if let Ok(mut pm) = PROCESS_MANAGER.lock() {
         let _ = pm.resume_processes();
     }
@@ -518,6 +682,8 @@ pub async fn clean_cache() -> Result<String, String> {
 pub async fn apply_game_profile(
     state: State<'_, AppState>,
     profile_name: String,
+    affinity_mode: Option<String>,
+    affinity_cores: Option<Vec<u32>>,
 ) -> Result<String, String> {
     require_session()?;
     let profile = state
@@ -582,6 +748,12 @@ pub async fn apply_game_profile(
         }
     };
 
+    let affinity_mode = affinity_mode.unwrap_or_else(|| profile.affinity_mode.clone());
+    let affinity_cores = affinity_cores.unwrap_or_else(|| profile.affinity_cores.clone());
+    let affinity_note = crate::services::cpu_affinity::apply(pid, &affinity_mode, &affinity_cores)
+        .map(|note| format!(" {}", note))
+        .unwrap_or_else(|e| format!(" Affinity não aplicada ({}).", e));
+
     let registry_note = match &exe_path {
         Some(path) => optimizations::apply_game_tweaks(path)
             .unwrap_or_else(|e| format!("Tweaks de registo ignorados: {}", e)),
@@ -590,8 +762,8 @@ pub async fn apply_game_profile(
     };
 
     Ok(format!(
-        "Perfil {} aplicado a {}.{} {}",
-        profile.name, process_name, priority_note, registry_note
+        "Perfil {} aplicado a {}.{} {}{}",
+        profile.name, process_name, priority_note, affinity_note, registry_note
     ))
 }
 
@@ -634,11 +806,21 @@ pub async fn revert_game_profile(
         }
     }
 
+    let affinity_note = pid
+        .map(crate::services::cpu_affinity::revert)
+        .unwrap_or_default();
+
     optimizations::revert_game_tweaks(&profile.process_name);
 
     Ok(format!(
-        "Tweaks de {} revertidos.{}",
-        profile.name, priority_note
+        "Tweaks de {} revertidos.{}{}",
+        profile.name,
+        priority_note,
+        if affinity_note.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", affinity_note)
+        }
     ))
 }
 
@@ -737,4 +919,215 @@ pub async fn set_socd_state(config: SocdPayload) -> Result<bool, String> {
 #[tauri::command]
 pub async fn get_socd_state() -> Result<bool, String> {
     Ok(crate::services::socd::is_socd_active())
+}
+
+// -------------------------------------------------------------------------
+// Timer resolution, CPU topology and Auto-Purge
+// -------------------------------------------------------------------------
+
+#[derive(serde::Serialize)]
+pub struct TimerResolutionStatus {
+    pub active: bool,
+    pub resolution_ms: f64,
+}
+
+#[tauri::command]
+pub async fn get_timer_resolution_status() -> Result<TimerResolutionStatus, String> {
+    let (active, resolution_ms) = crate::services::timer_resolution::status();
+    Ok(TimerResolutionStatus {
+        active,
+        resolution_ms,
+    })
+}
+
+#[tauri::command]
+pub async fn get_cpu_topology() -> Result<crate::services::cpu_affinity::CpuTopology, String> {
+    Ok(crate::services::cpu_affinity::topology())
+}
+
+// -------------------------------------------------------------------------
+// Custom whitelist
+// -------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn get_custom_whitelist() -> Result<Vec<String>, String> {
+    Ok(crate::services::whitelist::load())
+}
+
+#[tauri::command]
+pub async fn add_custom_whitelist(entry: String) -> Result<Vec<String>, String> {
+    require_session()?;
+    crate::services::whitelist::add(&entry)
+}
+
+#[tauri::command]
+pub async fn remove_custom_whitelist(entry: String) -> Result<Vec<String>, String> {
+    require_session()?;
+    crate::services::whitelist::remove(&entry)
+}
+
+// -------------------------------------------------------------------------
+// Power management (Ultimate Performance + USB selective suspend)
+// -------------------------------------------------------------------------
+
+/// Runs a blocking system operation off the async runtime.
+async fn blocking<T, F>(operation: F) -> Result<T, String>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|e| format!("Operação de sistema falhou: {}", e))
+}
+
+#[tauri::command]
+pub async fn get_power_status() -> Result<crate::services::power::PowerStatus, String> {
+    blocking(crate::services::power::status).await
+}
+
+#[tauri::command]
+pub async fn apply_ultimate_performance_plan() -> Result<String, String> {
+    require_session()?;
+    blocking(crate::services::power::enable_ultimate_performance).await?
+}
+
+#[tauri::command]
+pub async fn disable_usb_selective_suspend() -> Result<String, String> {
+    require_session()?;
+    blocking(crate::services::power::disable_usb_selective_suspend).await?
+}
+
+#[tauri::command]
+pub async fn restore_power_defaults() -> Result<String, String> {
+    require_session()?;
+    blocking(crate::services::power::restore_defaults).await?
+}
+
+// -------------------------------------------------------------------------
+// Network monitor + DNS switcher
+// -------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn test_network_latency(
+) -> Result<Vec<crate::services::network::NetworkTargetResult>, String> {
+    blocking(crate::services::network::test_all).await
+}
+
+#[tauri::command]
+pub async fn set_dns_provider(provider: String) -> Result<String, String> {
+    require_session()?;
+    blocking(move || crate::services::network::set_dns(&provider)).await?
+}
+
+// -------------------------------------------------------------------------
+// Safety: restore point + profile export/import
+// -------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn create_restore_point() -> Result<String, String> {
+    require_session()?;
+
+    blocking(|| {
+        let script = "Checkpoint-Computer -Description 'OTM Restore Point' -RestorePointType 'MODIFY_SETTINGS'";
+        let output = crate::services::hidden_command("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ])
+            .output()
+            .map_err(|e| format!("Não foi possível executar o PowerShell: {}", e))?;
+
+        if output.status.success() {
+            return Ok("Ponto de restauro criado. Pode ser necessário ativar a Proteção do Sistema nas Propriedades do Sistema.".to_string());
+        }
+
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+
+        Err(if detail.is_empty() {
+            "O Windows recusou a criação do ponto de restauro. Ativa a Proteção do Sistema e executa o OTM como administrador.".to_string()
+        } else {
+            format!("Falha ao criar ponto de restauro: {}", detail)
+        })
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn export_profile() -> Result<String, String> {
+    require_session()?;
+
+    let path = blocking(|| {
+        let bundle = crate::services::backup::build_bundle();
+        crate::services::backup::write_bundle(&bundle)
+    })
+    .await??;
+
+    Ok(format!("Perfil exportado para {}", path.display()))
+}
+
+#[tauri::command]
+pub async fn import_profile(
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<String, String> {
+    require_session()?;
+
+    let bundle = crate::services::backup::parse_bundle(&json)?;
+    let current: HashMap<String, bool> = optimizations::catalog()
+        .into_iter()
+        .map(|info| (info.id, info.applied))
+        .collect();
+    let known: HashSet<String> = current.keys().cloned().collect();
+
+    let mut applied = 0usize;
+    let mut reverted = 0usize;
+    let mut failed = 0usize;
+
+    for (id, desired) in &bundle.optimizations {
+        if !known.contains(id) {
+            continue;
+        }
+
+        let is_applied = current.get(id).copied().unwrap_or(false);
+        if *desired && !is_applied {
+            match optimizations::apply(id) {
+                Ok(_) => applied += 1,
+                Err(_) => failed += 1,
+            }
+        } else if !*desired && is_applied {
+            match optimizations::revert(id) {
+                Ok(_) => reverted += 1,
+                Err(_) => failed += 1,
+            }
+        }
+    }
+
+    crate::services::whitelist::save(&bundle.whitelist)?;
+    bundle.booster.save()?;
+
+    if let Ok(mut booster) = state.booster.lock() {
+        booster.auto_purge = bundle.booster.auto_purge;
+        booster.purge_threshold_mb = bundle.booster.purge_threshold_mb.clamp(
+            crate::services::settings::MIN_PURGE_THRESHOLD_MB,
+            32 * 1024,
+        );
+    }
+
+    let failure_note = if failed > 0 {
+        format!(", {} falharam (precisas de administrador?)", failed)
+    } else {
+        String::new()
+    };
+
+    Ok(format!(
+        "Perfil importado: {} tweak(s) aplicados, {} revertidos{}.",
+        applied, reverted, failure_note
+    ))
 }
