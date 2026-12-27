@@ -1,6 +1,6 @@
 [package]
 name = "otm"
-version = "0.5.0"
+version = "0.6.0"
 description = "OTM Gaming Optimizer"
 edition = "2021"
 
@@ -18,6 +18,7 @@ windows = { version = "0.58", features = [
     "Win32_Storage_FileSystem",
     "Win32_Security_Cryptography",
     "Win32_System_SystemInformation",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Accessibility",
     "Win32_System_LibraryLoader",

@@ -166,19 +166,16 @@ fn protected_processes(state: &AppState) -> HashSet<String> {
 
 /// Devolve o nome do primeiro perfil de jogo cujo executável está em execução.
 fn detect_running_profile(state: &AppState) -> Option<String> {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-
-    let running: HashSet<String> = sys
-        .processes()
-        .values()
-        .map(|p| p.name().to_string_lossy().to_ascii_lowercase())
-        .collect();
+    let running = process_manager::running_process_names();
 
     state
         .game_profiles
         .iter()
-        .find(|profile| running.contains(&profile.process_name.to_ascii_lowercase()))
+        .find(|profile| {
+            running.iter().any(|name| {
+                process_manager::process_matches_profile(name, &profile.process_name)
+            })
+        })
         .map(|profile| profile.name.clone())
 }
 
@@ -887,6 +884,10 @@ Ok(GameDetectionResult {
     })
 }
 
+fn default_socd_game_only() -> bool {
+    true
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct SocdPayload {
     pub enabled: bool,
@@ -894,10 +895,15 @@ pub struct SocdPayload {
     pub custom_binds: [u32; 4], // [Left, Right, Up, Down]
     pub disable_bind: u32,      // Ex: 0x45 ('E') ou 0
     pub esc_bind: u32,          // Ex: 0 ou VK code
+    #[serde(default = "default_socd_game_only")]
+    pub game_only: bool,
 }
 
 #[tauri::command]
-pub async fn set_socd_state(config: SocdPayload) -> Result<bool, String> {
+pub async fn set_socd_state(
+    state: State<'_, AppState>,
+    config: SocdPayload,
+) -> Result<bool, String> {
     require_session()?;
 
     let binds = match config.preset.as_str() {
@@ -906,11 +912,19 @@ pub async fn set_socd_state(config: SocdPayload) -> Result<bool, String> {
         _ => [0x41, 0x44, 0x57, 0x53], // WASD
     };
 
+    let game_profiles = state
+        .game_profiles
+        .iter()
+        .map(|profile| profile.process_name.clone())
+        .collect();
+
     crate::services::socd::set_socd(
         config.enabled,
         binds,
         config.disable_bind,
         config.esc_bind,
+        config.game_only,
+        game_profiles,
     );
 
     Ok(crate::services::socd::is_socd_active())

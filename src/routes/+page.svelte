@@ -132,6 +132,7 @@
 	let socdCustomBinds: [number, number, number, number] = [0x41, 0x44, 0x57, 0x53]; // Left, Right, Up, Down
 	let socdDisableBind = 0x45; // 'E' por defeito (0 = desativado)
 	let socdEscBind = 0; // 0 = desativado
+	let socdGameOnly = true; // só aplica SOCD quando um jogo está em foco
 	let listeningTarget: string | null = null;
 
 	const dirLabels = ['Left', 'Right', 'Up', 'Down'];
@@ -152,9 +153,19 @@
 				preset: socdPreset,
 				custom_binds: socdCustomBinds,
 				disable_bind: socdDisableBind,
-				esc_bind: socdEscBind
+				esc_bind: socdEscBind,
+				game_only: socdGameOnly
 			})
 		);
+	}
+
+	function setSocdGameOnly(value: boolean) {
+		socdGameOnly = value;
+		if (socdEnabled) {
+			syncSocd(true);
+		} else {
+			saveSocdPrefs();
+		}
 	}
 
 	function vkToLabel(vk: number): string {
@@ -183,13 +194,16 @@
 					preset: socdPreset,
 					custom_binds: socdCustomBinds,
 					disable_bind: socdDisableBind,
-					esc_bind: socdEscBind
+					esc_bind: socdEscBind,
+					game_only: socdGameOnly
 				}
 			});
 			socdEnabled = active;
 			saveSocdPrefs();
 			message = socdEnabled
-				? 'SOCD Cleaner (Last Wins) ativado.'
+				? socdGameOnly
+					? 'SOCD Cleaner (Last Wins) ativado — apenas no jogo em foco.'
+					: 'SOCD Cleaner (Last Wins) ativado.'
 				: 'SOCD Cleaner desativado.';
 		} catch (e) {
 			message = String(e);
@@ -411,6 +425,7 @@
 				}
 				if (typeof parsed.disable_bind === 'number') socdDisableBind = parsed.disable_bind;
 				if (typeof parsed.esc_bind === 'number') socdEscBind = parsed.esc_bind;
+				if (typeof parsed.game_only === 'boolean') socdGameOnly = parsed.game_only;
 			}
 		} catch {}
 
@@ -420,7 +435,9 @@
 
 		let ticks = 0;
 		const tick = () => {
-			if (document.hidden) return;
+			// Com o jogo em primeiro plano a janela perde o foco: pausar os
+			// polls evita trabalho desnecessário do WebView/CPU durante o jogo.
+			if (document.hidden || !document.hasFocus()) return;
 			actions.fetchSystemStatus();
 			if (ticks++ % 3 === 0) actions.refreshBoosterStatus();
 			if (ticks % 10 === 0 && activeTab === 'network') void refreshNetwork();
@@ -433,7 +450,12 @@
 				actions.refreshBoosterStatus();
 			}
 		};
+		const onWindowFocus = () => {
+			actions.fetchSystemStatus();
+			actions.refreshBoosterStatus();
+		};
 		document.addEventListener('visibilitychange', onVisibilityChange);
+		window.addEventListener('focus', onWindowFocus);
 
 		actions.fetchSystemStatus();
 		actions.refreshBoosterStatus();
@@ -459,6 +481,7 @@
 		return () => {
 			clearInterval(interval);
 			document.removeEventListener('visibilitychange', onVisibilityChange);
+			window.removeEventListener('focus', onWindowFocus);
 			unsubscribe();
 		};
 	});
@@ -696,7 +719,7 @@
 							<h4 class="font-bold text-slate-200 flex items-center gap-2"><span>🛡️</span> Custom Whitelist</h4>
 							<span class="text-[10px] font-bold uppercase tracking-widest text-slate-500">{customWhitelist.length} exclusion(s)</span>
 						</div>
-						<p class="text-xs text-slate-500">Executáveis que nunca são suspensos nem têm a RAM limpa. Guardado em <span class="font-mono text-slate-400">%LOCALAPPDATA%\OTM\custom_whitelist.json</span>.</p>
+						<p class="text-xs text-slate-500">Executáveis que nunca são suspensos nem têm a RAM limpa. Sem limite de entradas; nomes com espaços também são aceites. Guardado em <span class="font-mono text-slate-400">%LOCALAPPDATA%\OTM\custom_whitelist.json</span>.</p>
 						<div class="flex gap-2 mt-4">
 							<input
 								bind:value={whitelistInput}
@@ -1061,6 +1084,19 @@
 										</button>
 									</div>
 								{/each}
+							</div>
+
+							<div class="p-4 bg-slate-800/30 rounded-xl border border-slate-700/30 flex items-center justify-between gap-4">
+								<div>
+									<p class="text-sm font-semibold text-slate-200">Only Active in Game</p>
+									<p class="text-xs text-slate-500 mt-0.5">Só aplica SOCD quando um jogo detetado (FiveM, CS2, etc.) está em primeiro plano; fora do jogo as teclas passam normais.</p>
+								</div>
+								<ToggleSwitch
+									checked={socdGameOnly}
+									labelOn="ON"
+									labelOff="OFF"
+									onEvent={(checked) => setSocdGameOnly(checked)}
+								/>
 							</div>
 						</div>
 

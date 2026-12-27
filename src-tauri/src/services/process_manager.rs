@@ -317,7 +317,7 @@ fn is_system_path(exe: &Path) -> bool {
 
 /// Protege qualquer executável instalado dentro das pastas oficiais de bibliotecas
 /// e launchers de jogos (Steam, Rockstar Games, Epic Games, Riot Games, Ubisoft, EA, etc.).
-fn is_game_or_launcher_path(exe: &Path) -> bool {
+pub(crate) fn is_game_or_launcher_path(exe: &Path) -> bool {
     let path = exe.to_string_lossy().to_ascii_lowercase();
     const PROTECTED_FOLDERS: &[&str] = &[
         "\\steamapps\\",
@@ -335,6 +335,82 @@ fn is_game_or_launcher_path(exe: &Path) -> bool {
         "\\redm\\",
     ];
     PROTECTED_FOLDERS.iter().any(|folder| path.contains(folder))
+}
+
+/// Compara o nome de um processo com o executável de um Game Profile.
+/// Aceita também variantes do processo principal (ex.: `FiveM.exe` ->
+/// `FiveM_GTAProcess.exe`, `FortniteClient.exe` -> `FortniteClient-Win64-Shipping.exe`).
+pub(crate) fn process_matches_profile(name: &str, profile: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    let profile = profile.trim().to_ascii_lowercase();
+    if profile.is_empty() {
+        return false;
+    }
+
+    let name_stem = name.strip_suffix(".exe").unwrap_or(&name);
+    let profile_stem = profile.strip_suffix(".exe").unwrap_or(&profile);
+    if name_stem == profile_stem {
+        return true;
+    }
+
+    match name_stem.strip_prefix(profile_stem) {
+        Some(rest) => rest.starts_with('_') || rest.starts_with('-'),
+        None => false,
+    }
+}
+
+/// Lista leve de nomes de processos em execução (minúsculos) via ToolHelp.
+/// Evita o scan completo do `sysinfo` no monitor de auto-boost, que corria a
+/// cada 5 s mesmo durante o jogo.
+#[cfg(windows)]
+pub(crate) fn running_process_names() -> HashSet<String> {
+    use std::mem::size_of;
+
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut names = HashSet::new();
+
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return names;
+        };
+
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                if len > 0 {
+                    names.insert(
+                        String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase(),
+                    );
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+
+        let _ = CloseHandle(snapshot);
+    }
+
+    names
+}
+
+#[cfg(not(windows))]
+pub(crate) fn running_process_names() -> HashSet<String> {
+    HashSet::new()
 }
 
 #[cfg(windows)]
